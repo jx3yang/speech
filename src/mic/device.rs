@@ -116,10 +116,46 @@ pub(super) struct Device {
     client: IAudioClient2,
     enumerator: IMMDeviceEnumerator,
     endpoint: Vec<u16>,
+    fixed: Option<IMMDevice>,
     format: Format,
     mono: Vec<f32>,
     // Last field so all COM interfaces are released before uninitializing.
     _apartment: Apartment,
+}
+
+/// Active capture endpoints as (persistent ID, display name). Run on a background thread.
+pub fn inputs() -> Result<Vec<(String, String)>, &'static str> {
+    use windows::Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+        Media::Audio::DEVICE_STATE_ACTIVE,
+        System::Com::{
+            STGM_READ,
+            StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
+        },
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(explain)?;
+        let _apartment = Apartment;
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(explain)?;
+        let devices = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).map_err(explain)?;
+        let mut result = Vec::new();
+        for i in 0..devices.GetCount().map_err(explain)? {
+            let Ok(device) = devices.Item(i) else { continue };
+            let Ok(id) = device.GetId() else { continue };
+            let _id = TaskMemory(id.0);
+            let Ok(store) = device.OpenPropertyStore(STGM_READ) else { continue };
+            let Ok(mut name) = store.GetValue(&PKEY_Device_FriendlyName) else { continue };
+            let text = PropVariantToStringAlloc(&name);
+            let _ = PropVariantClear(&mut name);
+            if let Ok(text) = text {
+                let _text = TaskMemory(text.0);
+                if let (Ok(id), Ok(label)) = (id.to_string(), text.to_string()) {
+                    result.push((id, label));
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 fn default_device(enumerator: &IMMDeviceEnumerator) -> MicResult<(IMMDevice, Vec<u16>)> {
@@ -182,12 +218,16 @@ impl Device {
 }
 
 impl Input for Device {
-    fn open() -> MicResult<Self> {
+    fn open(selected: Option<&str>) -> MicResult<Self> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(explain)?;
             let apartment = Apartment;
-            let enumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(explain)?;
-            let (device, endpoint) = default_device(&enumerator)?;
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(explain)?;
+            let (device, endpoint) = match selected {
+                Some(id) => (enumerator.GetDevice(&windows::core::HSTRING::from(id)).map_err(|_| UNPLUGGED)?, Vec::new()),
+                None => default_device(&enumerator)?,
+            };
+            let fixed = selected.map(|_| device.clone());
             let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None).map_err(explain)?;
             let props = AudioClientProperties { cbSize: size_of::<AudioClientProperties>() as u32, eCategory: AudioCategory_Communications, ..Default::default() };
             client.SetClientProperties(&props).map_err(explain)?;
@@ -198,7 +238,7 @@ impl Input for Device {
             configure_effects(&client);
             let capture = client.GetService().map_err(explain)?;
             let mono = Vec::with_capacity(client.GetBufferSize().map_err(explain)? as usize);
-            Ok(Self { capture, client, enumerator, endpoint, format, mono, _apartment: apartment })
+            Ok(Self { capture, client, enumerator, endpoint, fixed, format, mono, _apartment: apartment })
         }
     }
 
@@ -207,6 +247,9 @@ impl Input for Device {
     }
 
     fn is_current(&self) -> bool {
+        if let Some(device) = &self.fixed {
+            return unsafe { device.GetState() }.is_ok_and(|state| state == windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE);
+        }
         default_device(&self.enumerator).is_ok_and(|(_, id)| id == self.endpoint)
     }
 

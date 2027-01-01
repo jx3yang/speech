@@ -11,6 +11,7 @@
 //! The application supplies the recognizer and controls where the text goes.
 
 mod device;
+pub use device::inputs;
 mod record;
 mod signal;
 #[cfg(test)]
@@ -66,16 +67,21 @@ impl Mic {
     /// Prepare two workers without opening a device. The callback runs on the
     /// recognition worker and should set its own timeout for blocking operations.
     pub fn new(recognize: impl Fn(Vec<u8>) -> Result<String, String> + Send + 'static) -> Self {
-        Self::with_input::<device::Device>(Box::new(recognize))
+        Self::new_on(None, recognize)
     }
 
-    fn with_input<D: Input>(recognize: Box<Recognizer>) -> Self {
+    /// Use a specific capture endpoint from inputs(), or follow the communications default.
+    pub fn new_on(endpoint: Option<String>, recognize: impl Fn(Vec<u8>) -> Result<String, String> + Send + 'static) -> Self {
+        Self::with_input::<device::Device>(Box::new(recognize), endpoint)
+    }
+
+    fn with_input<D: Input>(recognize: Box<Recognizer>, endpoint: Option<String>) -> Self {
         let (start, requests) = channel();
         let capture = thread::Builder::new()
             .name("mic-input".into())
             .spawn(move || {
                 let Ok(worker) = RecognizerQueue::new(recognize) else { return };
-                capture_loop::<D>(requests, worker);
+                capture_loop::<D>(requests, worker, endpoint);
             })
             .ok();
         Self { start: Some(start), capture, current: None }
@@ -183,7 +189,7 @@ impl Press {
 
 // The capture thread exclusively owns this object, including creation and release.
 trait Input: Sized {
-    fn open() -> MicResult<Self>;
+    fn open(endpoint: Option<&str>) -> MicResult<Self>;
     fn is_current(&self) -> bool;
     fn rate(&self) -> usize;
     fn start(&mut self) -> MicResult<()>;
@@ -191,7 +197,7 @@ trait Input: Sized {
     fn finish(&mut self) -> MicResult<&[f32]>;
 }
 
-fn capture_loop<D: Input>(requests: Receiver<Arc<Press>>, worker: RecognizerQueue) {
+fn capture_loop<D: Input>(requests: Receiver<Arc<Press>>, worker: RecognizerQueue, endpoint: Option<String>) {
     let mut device: Option<D> = None;
     loop {
         let press = if device.is_some() {
@@ -216,7 +222,7 @@ fn capture_loop<D: Input>(requests: Receiver<Arc<Press>>, worker: RecognizerQueu
             device = None;
         }
         if device.is_none() {
-            match D::open() {
+            match D::open(endpoint.as_deref()) {
                 Ok(input) => device = Some(input),
                 Err(message) => {
                     press.emit(Event::Error(message.into()));

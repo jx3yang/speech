@@ -74,7 +74,7 @@ fn next(mic: &mut Mic) -> Event {
 fn the_worker_reports_denial_without_waiting_for_recognition() {
     struct Denied;
     impl Input for Denied {
-        fn open() -> MicResult<Self> {
+        fn open(_: Option<&str>) -> MicResult<Self> {
             Err("Access denied")
         }
         fn is_current(&self) -> bool {
@@ -93,7 +93,7 @@ fn the_worker_reports_denial_without_waiting_for_recognition() {
             unreachable!()
         }
     }
-    let mut mic = Mic::with_input::<Denied>(Box::new(|_| Ok(String::new())));
+    let mut mic = Mic::with_input::<Denied>(Box::new(|_| Ok(String::new())), None);
     mic.start();
     assert_eq!(next(&mut mic), Event::Error("Access denied".into()));
     assert_eq!(mic.poll(), None);
@@ -110,7 +110,7 @@ fn synthetic_device_reuse_replacement_cancellation_and_cleanup() {
         first: bool,
     }
     impl Input for Tone {
-        fn open() -> MicResult<Self> {
+        fn open(_: Option<&str>) -> MicResult<Self> {
             OPENED.fetch_add(1, SeqCst);
             Ok(Self { index: INPUT.load(SeqCst), first: true })
         }
@@ -142,13 +142,16 @@ fn synthetic_device_reuse_replacement_cancellation_and_cleanup() {
 
     let (send, calls) = channel();
     let (reply, listen) = channel();
-    let mut mic = Mic::with_input::<Tone>(Box::new(move |wav| {
-        send.send(wav.len()).unwrap();
-        if wav.is_empty() {
-            return Ok(String::new());
-        }
-        listen.recv_timeout(Duration::from_secs(4)).unwrap()
-    }));
+    let mut mic = Mic::with_input::<Tone>(
+        Box::new(move |wav| {
+            send.send(wav.len()).unwrap();
+            if wav.is_empty() {
+                return Ok(String::new());
+            }
+            listen.recv_timeout(Duration::from_secs(4)).unwrap()
+        }),
+        None,
+    );
     let call = || calls.recv_timeout(Duration::from_secs(4)).unwrap();
     assert_eq!(OPENED.load(SeqCst), 0);
     mic.start();
