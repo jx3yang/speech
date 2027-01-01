@@ -1,0 +1,24 @@
+[package]
+name = "speech"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Speech to text on this PC, shared by every app that connects"
+
+# An app depends on the library alone, which is only the connection. The engine is a program of its own:
+#   tools\cargo.cmd build --release --features engine
+[features]
+engine = ["dep:ort", "dep:regex"]
+
+[[bin]]
+name = "speech"
+required-features = ["engine"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "webgpu"], optional = true }
+regex = { version = "1.13.2", optional = true }
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[profile.release]
+strip = true
