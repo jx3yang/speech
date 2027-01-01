@@ -8,6 +8,10 @@
 //!   {"op":"hear","hints":["name"]}  -> {"ok":true,"text":"...","ms":42} or {"ok":false,"error":"for the user"}
 //!   {"op":"stop"}                   -> {"ok":true}, then the engine leaves
 //! Sound stays in memory on both sides: nothing is written or logged.
+
+#[cfg(feature = "mic")]
+pub mod mic;
+
 use serde_json::Value;
 use std::{
     env,
